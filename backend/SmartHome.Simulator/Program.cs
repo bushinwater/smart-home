@@ -5,6 +5,7 @@ using SmartHome.Simulator;
 using Microsoft.Extensions.Configuration;
 using MQTTnet;
 using MQTTnet.Protocol;
+using MQTTnet.Diagnostics.Logger;
 
 var config = new ConfigurationBuilder().AddUserSecrets<Program>().Build();
 
@@ -17,6 +18,7 @@ using var client = factory.CreateMqttClient();
 var statusTopic = "home/devices/esp32-main/status";
 var heating = new Heating();
 var room = new Room();
+var doorLock = new DoorLock();
 // last value the "sensor" measured; the thermostat and the command handler both use it
 var lastIndoorTemperature = room.Temperature;
 
@@ -48,6 +50,22 @@ client.ApplicationMessageReceivedAsync += async e =>
 
         await PublishStateAsync("home/heating/state", heating.ToJson(), MqttQualityOfServiceLevel.AtLeastOnce);
     }
+    else if (topic == "home/lock/unlock")
+    {
+        var command = doorLock.TryUnlock(payload);
+        if (command is null)
+        {
+            Console.WriteLine("Unlock command ignored");
+            return;
+        }
+
+        var unlocked = new {type = "unlocked", source = command.Source, requestId = command.RequestId};
+        await PublishEventAsync("home/lock/event", JsonSerializer.Serialize(unlocked));
+
+        // do not wait the pulse; the handler would block every other message for 3 seconds
+        // returns Task so we do not wait it
+        _ = RelockAfterPulseAsync();
+    }
 };
 
 // ConnectAsync does not throw when the broker refuses us, so we must check the result
@@ -61,6 +79,8 @@ Console.WriteLine("Connected to MQTT broker");
 
 await client.SubscribeAsync("home/heating/set", MqttQualityOfServiceLevel.AtLeastOnce);
 Console.WriteLine("Subscribed to home/heating/set");
+await client.SubscribeAsync("home/lock/unlock", MqttQualityOfServiceLevel.AtLeastOnce);
+Console.WriteLine("Subscribed to home/lock/unlock");
 
 var status = JsonSerializer.Serialize(new { online = true, firmware = "0.1.0" });
 await PublishStateAsync(statusTopic, status,  MqttQualityOfServiceLevel.AtLeastOnce);
@@ -104,4 +124,25 @@ async Task PublishStateAsync(string topic, string payload, MqttQualityOfServiceL
 
     await client.PublishAsync(message);
     Console.WriteLine($"Published {topic} {payload}");
+}
+
+// difference: without retainFlag, events happen once
+async Task PublishEventAsync(string topic, string payload)
+{
+    var message = new MqttApplicationMessageBuilder()
+        .WithTopic(topic)
+        .WithPayload(payload)
+        .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+        .Build();
+
+    await client.PublishAsync(message);
+    Console.WriteLine($"Published {topic} {payload}");
+}
+
+// function that locks after impulse
+async Task RelockAfterPulseAsync()
+{
+    await Task.Delay(DoorLock.PulseDuration);
+    doorLock.Lock();
+    await PublishEventAsync("home/lock/event", JsonSerializer.Serialize(new { type = "locked" }));
 }
