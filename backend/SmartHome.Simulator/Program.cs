@@ -77,12 +77,15 @@ do
     // real sensor is never exact
     lastIndoorTemperature = Math.Round(room.Temperature + (Random.Shared.NextDouble() - 0.5) * 0.2, 1);
 
-    var state = new
+    var indoor = new
     {
         temperature = lastIndoorTemperature,
         humidity = Math.Round(40 + Random.Shared.NextDouble() * 10, 1)
     };
-    await PublishStateAsync("home/sensors/indoor/state", JsonSerializer.Serialize(state), MqttQualityOfServiceLevel.AtMostOnce);
+    await PublishStateAsync("home/sensors/indoor/state", JsonSerializer.Serialize(indoor), MqttQualityOfServiceLevel.AtMostOnce);
+
+    var outdoor = new { temperature = Math.Round(room.OutdoorTemperature, 1) };
+    await PublishStateAsync("home/sensors/outdoor/state", JsonSerializer.Serialize(outdoor), MqttQualityOfServiceLevel.AtMostOnce);
 
     // theromstat runs on the ESP32; publihs only when the boiler acutaly switches
     if (heating.Update(lastIndoorTemperature))
