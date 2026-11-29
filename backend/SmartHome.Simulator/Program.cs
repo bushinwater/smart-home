@@ -5,7 +5,6 @@ using SmartHome.Simulator;
 using Microsoft.Extensions.Configuration;
 using MQTTnet;
 using MQTTnet.Protocol;
-using MQTTnet.Diagnostics.Logger;
 
 var config = new ConfigurationBuilder().AddUserSecrets<Program>().Build();
 
@@ -86,6 +85,10 @@ var status = JsonSerializer.Serialize(new { online = true, firmware = "0.1.0" })
 await PublishStateAsync(statusTopic, status,  MqttQualityOfServiceLevel.AtLeastOnce);
 await PublishStateAsync("home/heating/state", heating.ToJson(), MqttQualityOfServiceLevel.AtLeastOnce);
 
+// // ReadKey blocks its thread until a key is pressed, so the keys get a thread of their own
+_ = Task.Run(HandleKeysAsync);
+Console.WriteLine("Keys: U = unlock, T = talk");
+
 var clock = Stopwatch.StartNew();
 using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
 do
@@ -145,4 +148,30 @@ async Task RelockAfterPulseAsync()
     await Task.Delay(DoorLock.PulseDuration);
     doorLock.Lock();
     await PublishEventAsync("home/lock/event", JsonSerializer.Serialize(new { type = "locked" }));
+}
+
+// keys on kekyboard play as physical buttons
+async Task HandleKeysAsync()
+{
+    while (true)
+    {
+        var key = Console.ReadKey(intercept: true).Key;
+
+        if (key == ConsoleKey.U)
+        {
+            if (!doorLock.TryUnlockLocally())
+            {
+                Console.WriteLine("Door is already unlocked.");
+                continue;
+            }
+
+            // the relay is already on, the backend is only told about it
+            await PublishEventAsync("home/lock/event", JsonSerializer.Serialize(new { type = "unlocked", source = "button" }));
+            _ = RelockAfterPulseAsync();
+        }
+        else if (key == ConsoleKey.T)
+        {
+            await PublishEventAsync("home/panel/button/event", JsonSerializer.Serialize(new { button = "talk" }));
+        }
+    }
 }

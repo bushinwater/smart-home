@@ -40,6 +40,17 @@ public class DoorLock
 		return command;
 	}
 
+	// physical button next to the screen, unlocks even if the computer doesnt work, or it is turned off
+	public bool TryUnlockLocally()
+	{
+		if (IsUnlocked) 
+			return false;
+
+		IsUnlocked = true;
+		return true;
+		// doesnt have the requestId and source check beacuse it doesn come from the networks, its physical
+	}
+
 	public void Lock() => IsUnlocked = false;
 }
 
