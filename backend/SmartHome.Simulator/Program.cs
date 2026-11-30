@@ -18,6 +18,8 @@ var statusTopic = "home/devices/esp32-main/status";
 var heating = new Heating();
 var room = new Room();
 var doorLock = new DoorLock();
+var climate = new Climate();
+var mailbox = new MailBox();
 // last value the "sensor" measured; the thermostat and the command handler both use it
 var lastIndoorTemperature = room.Temperature;
 
@@ -65,6 +67,16 @@ client.ApplicationMessageReceivedAsync += async e =>
         // returns Task so we do not wait it
         _ = RelockAfterPulseAsync();
     }
+    else if (topic == "home/climate/send")
+    {
+        if (!climate.Apply(payload))
+        {
+            Console.WriteLine("Invalid climate command, ignored.");
+            return;
+        }
+        // here the real ESP32 sends the IR signal, and reports it back
+        await PublishStateAsync("home/climate/state", climate.ToJson(), MqttQualityOfServiceLevel.AtLeastOnce);
+    }
 };
 
 // ConnectAsync does not throw when the broker refuses us, so we must check the result
@@ -80,14 +92,17 @@ await client.SubscribeAsync("home/heating/set", MqttQualityOfServiceLevel.AtLeas
 Console.WriteLine("Subscribed to home/heating/set");
 await client.SubscribeAsync("home/lock/unlock", MqttQualityOfServiceLevel.AtLeastOnce);
 Console.WriteLine("Subscribed to home/lock/unlock");
+await client.SubscribeAsync("home/climate/send", MqttQualityOfServiceLevel.AtLeastOnce);
+Console.WriteLine("Subscribed to home/climate/send");
 
 var status = JsonSerializer.Serialize(new { online = true, firmware = "0.1.0" });
 await PublishStateAsync(statusTopic, status,  MqttQualityOfServiceLevel.AtLeastOnce);
 await PublishStateAsync("home/heating/state", heating.ToJson(), MqttQualityOfServiceLevel.AtLeastOnce);
+await PublishStateAsync("home/mailbox/state", mailbox.ToJson(), MqttQualityOfServiceLevel.AtLeastOnce);
 
 // // ReadKey blocks its thread until a key is pressed, so the keys get a thread of their own
 _ = Task.Run(HandleKeysAsync);
-Console.WriteLine("Keys: U = unlock, T = talk");
+Console.WriteLine("Keys: U = unlock, T = talk, M = mail in/out");
 
 var clock = Stopwatch.StartNew();
 using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
@@ -172,6 +187,14 @@ async Task HandleKeysAsync()
         else if (key == ConsoleKey.T)
         {
             await PublishEventAsync("home/panel/button/event", JsonSerializer.Serialize(new { button = "talk" }));
+        }
+        else if (key == ConsoleKey.M)
+        {
+            mailbox.Toggle();
+            await PublishStateAsync("home/mailbox/state", mailbox.ToJson(), MqttQualityOfServiceLevel.AtLeastOnce);
+
+            var type = mailbox.HasMail ? "mailArrived" : "mailCollected";
+            await PublishEventAsync("home/mailbox/event", JsonSerializer.Serialize(new { type })); // short for type = type
         }
     }
 }
