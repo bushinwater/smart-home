@@ -19,7 +19,7 @@ var heating = new Heating();
 var room = new Room();
 var doorLock = new DoorLock();
 var climate = new Climate();
-var mailbox = new MailBox();
+var mailbox = new Mailbox();
 // last value the "sensor" measured; the thermostat and the command handler both use it
 var lastIndoorTemperature = room.Temperature;
 
