@@ -79,30 +79,13 @@ client.ApplicationMessageReceivedAsync += async e =>
     }
 };
 
-// ConnectAsync does not throw when the broker refuses us, so we must check the result
-var result  = await client.ConnectAsync(options);
-if (result.ResultCode != MqttClientConnectResultCode.Success)
-{
-    Console.WriteLine($"Broker refused the connection: {result.ResultCode}");
+// moved to a function
+if (!await ConnectAndSubscribeAsync())
     return;
-}
-Console.WriteLine("Connected to MQTT broker");
 
-await client.SubscribeAsync("home/heating/set", MqttQualityOfServiceLevel.AtLeastOnce);
-Console.WriteLine("Subscribed to home/heating/set");
-await client.SubscribeAsync("home/lock/unlock", MqttQualityOfServiceLevel.AtLeastOnce);
-Console.WriteLine("Subscribed to home/lock/unlock");
-await client.SubscribeAsync("home/climate/send", MqttQualityOfServiceLevel.AtLeastOnce);
-Console.WriteLine("Subscribed to home/climate/send");
-
-var status = JsonSerializer.Serialize(new { online = true, firmware = "0.1.0" });
-await PublishStateAsync(statusTopic, status,  MqttQualityOfServiceLevel.AtLeastOnce);
-await PublishStateAsync("home/heating/state", heating.ToJson(), MqttQualityOfServiceLevel.AtLeastOnce);
-await PublishStateAsync("home/mailbox/state", mailbox.ToJson(), MqttQualityOfServiceLevel.AtLeastOnce);
-
-// // ReadKey blocks its thread until a key is pressed, so the keys get a thread of their own
+// ReadKey blocks its thread until a key is pressed, so the keys get a thread of their own
 _ = Task.Run(HandleKeysAsync);
-Console.WriteLine("Keys: U = unlock, T = talk, M = mail in/out");
+Console.WriteLine("Keys: U = unlock, T = talk, M = mail in/out, D = drop connection, F = faulty sensor");
 
 var clock = Stopwatch.StartNew();
 using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
@@ -133,6 +116,12 @@ while (await timer.WaitForNextTickAsync());
 
 async Task PublishStateAsync(string topic, string payload, MqttQualityOfServiceLevel qos)
 {
+    if (!client.IsConnected)
+    {
+        Console.WriteLine($"Offline, not sent: {topic}");
+        return;
+    }
+
     var message = new MqttApplicationMessageBuilder()
         .WithTopic(topic)
         .WithPayload(payload)
@@ -147,6 +136,12 @@ async Task PublishStateAsync(string topic, string payload, MqttQualityOfServiceL
 // difference: without retainFlag, events happen once
 async Task PublishEventAsync(string topic, string payload)
 {
+    if (!client.IsConnected)
+    {
+        Console.WriteLine($"Offline, not sent: {topic}");
+        return;
+    }
+
     var message = new MqttApplicationMessageBuilder()
         .WithTopic(topic)
         .WithPayload(payload)
@@ -159,7 +154,7 @@ async Task PublishEventAsync(string topic, string payload)
 
 // function that locks after impulse
 async Task RelockAfterPulseAsync()
-{
+{ 
     await Task.Delay(DoorLock.PulseDuration);
     doorLock.Lock();
     await PublishEventAsync("home/lock/event", JsonSerializer.Serialize(new { type = "locked" }));
@@ -196,5 +191,62 @@ async Task HandleKeysAsync()
             var type = mailbox.HasMail ? "mailArrived" : "mailCollected";
             await PublishEventAsync("home/mailbox/event", JsonSerializer.Serialize(new { type })); // short for type = type
         }
+        else if (key == ConsoleKey.D)
+        {
+            if (!client.IsConnected) continue;
+
+            // ask the broker to publish our last will, as if the wifi has dropped
+            var disconnect = new MqttClientDisconnectOptionsBuilder()
+                .WithReason(MqttClientDisconnectOptionsReason.DisconnectWithWillMessage)
+                .Build();
+
+            await client.DisconnectAsync(disconnect);
+            Console.WriteLine("Connection dropped, reconnecting in 10 seconds.");
+
+            // do no await: the keys must keep working while we are offline
+            _ = ReconnectLaterAsync();
+        }
+        else if (key == ConsoleKey.F)
+        {
+            // temperature sensor reports -127 when its cable is cut for example, so the backend must not belive it
+            var faulty = new { temperature = -127.0 };
+            await PublishStateAsync("home/sensors/outdoor/state", JsonSerializer.Serialize(faulty), MqttQualityOfServiceLevel.AtMostOnce);
+        }
     }
+}
+
+// connects, subs and announces our state, called at startup and every reconnect
+async Task<bool> ConnectAndSubscribeAsync()
+{
+    // ConnectAsync does not throw when the broker refuses us, so check the result
+    var result = await client.ConnectAsync(options);
+    if (result.ResultCode != MqttClientConnectResultCode.Success)
+    {
+        Console.WriteLine($"Broker refused the connection: {result.ResultCode}");
+        return false;
+    }
+    Console.WriteLine("Connected to MQTT broker.");
+
+    // clean start forgets the subs so we do it after every connection
+    await client.SubscribeAsync("home/heating/set", MqttQualityOfServiceLevel.AtLeastOnce);
+    Console.WriteLine("Subscribed to home/heating/set");
+    await client.SubscribeAsync("home/lock/unlock", MqttQualityOfServiceLevel.AtLeastOnce);
+    Console.WriteLine("Subscribed to home/lock/unlock");
+    await client.SubscribeAsync("home/climate/send", MqttQualityOfServiceLevel.AtLeastOnce);
+    Console.WriteLine("Subscribed to home/climate/send");
+
+    // tell everyone we are online (retained, so it also replaces the Lass Will "ofline"
+    var status = JsonSerializer.Serialize(new { online = true, firmware = "0.1.0" });
+    await PublishStateAsync(statusTopic, status, MqttQualityOfServiceLevel.AtLeastOnce);
+    await PublishStateAsync("home/heating/state", heating.ToJson(), MqttQualityOfServiceLevel.AtLeastOnce);
+    await PublishStateAsync("home/mailbox/state", mailbox.ToJson(), MqttQualityOfServiceLevel.AtLeastOnce);
+    return true;
+}
+
+// like a real ESP32 when the wifi comes back
+async Task ReconnectLaterAsync()
+{
+    await Task.Delay(TimeSpan.FromSeconds(10));
+    await ConnectAndSubscribeAsync();
+    // we dont need result true/false, beacuse if the connection fails ConnectAndSubscribeAsync prints out why
 }
